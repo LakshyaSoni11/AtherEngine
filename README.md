@@ -139,6 +139,7 @@ npm run db:migrate    # apply Prisma migrations
 ```
 
 Full flow and architecture: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+Step-by-step build guide with every file, full code and logic to make this production-complete: **[docs/BUILD_GUIDE.md](docs/BUILD_GUIDE.md)**.
 
 ---
 
