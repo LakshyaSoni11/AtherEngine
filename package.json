@@ -9,12 +9,13 @@
   "scripts": {
     "prisma:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
-    "dev": "npm run dev --workspace demo",
-    "dev:worker": "npm run dev:worker --workspace demo",
-    "build": "npm run build --workspaces --if-present",
-    "typecheck": "npm run typecheck --workspaces --if-present",
+    "build:engine": "npm run build --workspace engine",
+    "dev": "npm run build:engine && npm run dev --workspace demo",
+    "dev:worker": "npm run build:engine && npm run dev:worker --workspace demo",
+    "build": "npm run build:engine && npm run build --workspace demo",
+    "typecheck": "npm run build:engine && npm run typecheck --workspaces --if-present",
     "test": "npm test --workspace engine",
-    "smoke": "tsx demo/src/smoke.ts"
+    "smoke": "npm run build:engine && tsx demo/src/smoke.ts"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0"
