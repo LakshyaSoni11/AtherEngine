@@ -42,6 +42,9 @@ export function createApp(): express.Express {
     user_id: z.string().uuid(),
     role: z.enum(['user', 'admin']).default('user'),
   });
+  app.use('/api/v1/webhooks', engine.webhookRouter);
+  app.use(express.json({ limit: '1mb' }));
+
   app.post('/api/v1/auth/token', (req, res, next) => {
     try {
       if (config.nodeEnv === 'production') {
@@ -55,8 +58,6 @@ export function createApp(): express.Express {
     }
   });
 
-  app.use('/api/v1/webhooks', engine.webhookRouter);
-  app.use(express.json({ limit: '1mb' }));
   app.use('/api/v1', engine.router);
 
   app.use(engine.notFoundHandler);

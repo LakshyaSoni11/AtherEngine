@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { PrismaClient } from '@prisma/client';
-import { config, createPaymentIntent } from './adapters';
+import { config, createPaymentIntent, holdExpiryQueue, redis } from './adapters';
 
 const db = new PrismaClient();
 const baseUrl = process.env.API_URL ?? `http://localhost:${config.port}`;
@@ -155,4 +155,7 @@ main()
     console.error('[smoke] failed:', err);
     process.exitCode = 1;
   })
-  .finally(() => db.$disconnect());
+  .finally(async () => {
+    await Promise.allSettled([db.$disconnect(), redis.quit(), holdExpiryQueue.close()]);
+    process.exit(process.exitCode ?? 0);
+  });

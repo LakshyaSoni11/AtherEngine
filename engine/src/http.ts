@@ -24,10 +24,10 @@ declare global {
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function asyncRoute(
-  handler: (req: Request, res: Response) => Promise<void>,
+  handler: (req: Request, res: Response, next: NextFunction) => Promise<void>,
 ): (req: Request, res: Response, next: NextFunction) => void {
   return (req, res, next) => {
-    handler(req, res).catch(next);
+    handler(req, res, next).catch(next);
   };
 }
 
@@ -89,8 +89,9 @@ export function errorHandler(
 export function createHttp(core: AetherCore, deps: EngineDeps) {
   const { db } = deps;
 
-  const requireAuth = asyncRoute(async (req, _res) => {
+  const requireAuth = asyncRoute(async (req, _res, next) => {
     req.user = await deps.identifyUser(req);
+    next();
   });
 
   const requireAdmin = (req: Request, _res: Response, next: NextFunction): void => {
@@ -105,7 +106,7 @@ export function createHttp(core: AetherCore, deps: EngineDeps) {
     next();
   };
 
-  const idempotency = asyncRoute(async (req, res) => {
+  const idempotency = asyncRoute(async (req, res, next) => {
     if (!req.user) throw new AppError(401, 'Authentication required before idempotency check');
 
     const key = req.header('idempotency-key');
@@ -164,6 +165,8 @@ export function createHttp(core: AetherCore, deps: EngineDeps) {
         });
       return res;
     }) as typeof res.json;
+
+    next();
   });
 
   const webhookRouter = express.Router();
