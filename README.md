@@ -140,6 +140,7 @@ npm run db:migrate    # apply Prisma migrations
 
 Full flow and architecture: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 Step-by-step build guide with every file, full code and logic to make this production-complete: **[docs/BUILD_GUIDE.md](docs/BUILD_GUIDE.md)**.
+Where-and-how map of the implemented invariants (atomicity, idempotency, ledger, webhooks, expiry): **[docs/IMPLEMENTATION_GUIDE.md](docs/IMPLEMENTATION_GUIDE.md)**.
 
 ---
 
