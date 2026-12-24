@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { AppError } from '@aeterticket/engine';
 import { db } from '../adapters';
-import { consumeBucket, issueAdmissionToken, rateLimit, requireAuthGate } from './admission';
+import { consumeBucket, issueAdmissionToken, requireAuthGate } from './admission';
 
 const router = Router();
 
@@ -12,7 +12,6 @@ const eventParamSchema = z.object({ eventId: z.string().uuid() });
 router.post(
   '/:eventId/token',
   requireAuthGate,
-  rateLimit(30, 60_000, 'queue'),
   async (req, res, next) => {
     try {
       const { eventId } = eventParamSchema.parse(req.params);

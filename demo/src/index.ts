@@ -53,11 +53,11 @@ export function createApp(): express.Express {
   app.use('/api/v1/webhooks', engine.webhookRouter);
   app.use(express.json({ limit: '1mb' }));
 
-  app.use('/api/v1/auth', rateLimit(20, 60_000, 'auth'), authRoutes);
-  app.use('/api/v1/queue', gateRoutes);
+  app.use('/api/v1/auth', rateLimit(config.authRateLimit, 60_000, 'auth'), authRoutes);
+  app.use('/api/v1/queue', rateLimit(config.queueRateLimit, 60_000, 'queue'), gateRoutes);
   app.post(
     '/api/v1/holds',
-    rateLimit(20, 60_000, 'holds'),
+    rateLimit(config.holdsRateLimit, 60_000, 'holds'),
     requireAdmission,
     (_req, _res, next) => next(),
   );

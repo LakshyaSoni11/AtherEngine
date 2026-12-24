@@ -60,6 +60,9 @@ export const config = {
   platformFeeBps: 1000,
   currency: 'usd',
   holdQueueName: 'hold-expiry',
+  holdsRateLimit: Number(process.env.RATE_LIMIT_HOLDS_PER_MIN ?? 20),
+  authRateLimit: Number(process.env.RATE_LIMIT_AUTH_PER_MIN ?? 20),
+  queueRateLimit: Number(process.env.RATE_LIMIT_QUEUE_PER_MIN ?? 30),
 } as const;
 
 export function identifyUser(req: Request) {

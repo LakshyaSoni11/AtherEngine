@@ -58,6 +58,10 @@ export async function allowRequest(key: string, limit: number, windowMs: number)
 
 export function rateLimit(limit: number, windowMs: number, scope: string) {
   return async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
+    if (limit <= 0) {
+      next();
+      return;
+    }
     try {
       const identity = req.user?.userId ?? req.ip ?? 'anonymous';
       const ok = await allowRequest(`rl:${scope}:${identity}`, limit, windowMs);
