@@ -11,6 +11,11 @@ import {
   type RedisMirror,
 } from '@aeterticket/engine';
 import { verifyAccessToken } from './auth/tokens';
+import {
+  normalizeStripeEvent,
+  stripeCreatePaymentIntent,
+  stripeVerifyWebhook,
+} from './payments/stripe';
 
 dotenv.config({ path: path.resolve(__dirname, '..', '..', '.env') });
 
@@ -18,10 +23,29 @@ for (const name of ['DATABASE_URL', 'REDIS_URL', 'JWT_SECRET', 'HMAC_SECRET', 'A
   if (!process.env[name]) throw new Error(`Missing required environment variable: ${name}`);
 }
 
+const nodeEnv = process.env.NODE_ENV ?? 'development';
+const paymentProvider = (process.env.PAYMENT_PROVIDER ?? (nodeEnv === 'production' ? 'stripe' : 'mock')) as
+  | 'stripe'
+  | 'mock';
+if (paymentProvider !== 'stripe' && paymentProvider !== 'mock') {
+  throw new Error('PAYMENT_PROVIDER must be "stripe" or "mock"');
+}
+if (nodeEnv === 'production' && paymentProvider === 'mock') {
+  throw new Error('Mock payment provider is not allowed in production');
+}
+const stripeSecretKey = process.env.STRIPE_SECRET_KEY ?? '';
+const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET ?? '';
+if (paymentProvider === 'stripe' && (!stripeSecretKey || !stripeWebhookSecret)) {
+  throw new Error('STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET are required for Stripe');
+}
+
 export const db = new PrismaClient();
 
 export const config = {
-  nodeEnv: process.env.NODE_ENV ?? 'development',
+  nodeEnv,
+  paymentProvider,
+  stripeSecretKey,
+  stripeWebhookSecret,
   port: Number(process.env.PORT ?? 4000),
   databaseUrl: process.env.DATABASE_URL as string,
   redisUrl: process.env.REDIS_URL as string,
@@ -51,20 +75,35 @@ export function identifyUser(req: Request) {
   }
 }
 
-export function verifyWebhook(req: Request): string {
+export const createPaymentIntent: EngineDeps['createPaymentIntent'] = (reservation) => {
+  if (config.paymentProvider === 'stripe') return stripeCreatePaymentIntent(reservation);
+  return {
+    paymentIntentId: `pi_${reservation.id}`,
+    amountMinor: reservation.quantity * reservation.unitPriceMinor,
+    currency: config.currency,
+  };
+};
+
+export function verifyWebhook(req: Request): string | null {
   const raw = req.body;
+  if (!Buffer.isBuffer(raw)) throw new AppError(400, 'Raw JSON body required');
+
+  if (config.paymentProvider === 'stripe') {
+    const signature = req.header('stripe-signature');
+    if (!signature) throw new AppError(400, 'Missing stripe-signature header');
+    const event = stripeVerifyWebhook(raw, signature);
+    const normalized = normalizeStripeEvent(event);
+    if (!normalized) return null;
+    req.body = Buffer.from(JSON.stringify(normalized));
+    return 'stripe';
+  }
+
   const signature = req.header('x-webhook-signature');
-  if (!Buffer.isBuffer(raw) || !signature || !verifyHmacSha256(raw, signature, config.hmacSecret)) {
+  if (!signature || !verifyHmacSha256(raw, signature, config.hmacSecret)) {
     throw new AppError(400, 'Invalid webhook signature');
   }
   return req.header('x-webhook-provider') ?? 'mock';
 }
-
-export const createPaymentIntent: EngineDeps['createPaymentIntent'] = (reservation) => ({
-  paymentIntentId: `pi_${reservation.id}`,
-  amountMinor: reservation.quantity * reservation.unitPriceMinor,
-  currency: config.currency,
-});
 
 export const feePolicy: EngineDeps['feePolicy'] = async (ctx) => {
   const tier = await db.ticketTier.findUnique({

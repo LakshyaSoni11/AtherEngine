@@ -176,6 +176,10 @@ export function createHttp(core: AetherCore, deps: EngineDeps) {
     asyncRoute(async (req, res) => {
       if (!Buffer.isBuffer(req.body)) throw new AppError(400, 'Raw JSON body required');
       const provider = await deps.verifyWebhook(req);
+      if (provider === null) {
+        res.status(200).json({ received: true, ignored: true });
+        return;
+      }
 
       const body = req.body;
       if (!Buffer.isBuffer(body)) throw new AppError(400, 'Raw JSON body required');

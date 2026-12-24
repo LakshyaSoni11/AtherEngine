@@ -14,7 +14,7 @@
     "dev:worker": "npm run build:engine && npm run dev:worker --workspace demo",
     "build": "npm run build:engine && npm run build --workspace demo",
     "typecheck": "npm run build:engine && npm run typecheck --workspaces --if-present",
-    "test": "npm test --workspace engine",
+    "test": "npm test --workspaces --if-present",
     "smoke": "npm run build:engine && tsx demo/src/smoke.ts"
   },
   "dependencies": {

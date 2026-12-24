@@ -36,7 +36,7 @@ export type EngineDeps = {
   redis: RedisMirror;
   enqueueHoldExpiry: (reservationId: string, ttlSeconds: number, suffix?: string) => Promise<void>;
   identifyUser: (req: Request) => AuthUser | Promise<AuthUser>;
-  verifyWebhook: (req: Request) => string | Promise<string>;
+  verifyWebhook: (req: Request) => string | null | Promise<string | null>;
   createPaymentIntent: (reservation: CheckoutReservation) => PaymentIntentInfo | Promise<PaymentIntentInfo>;
   feePolicy?: (ctx: FeeContext) => number | Promise<number>;
   currency?: string;
