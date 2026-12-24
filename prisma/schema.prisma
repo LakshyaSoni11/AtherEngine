@@ -7,6 +7,11 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum UserRole {
+  USER
+  ADMIN
+}
+
 enum EventStatus {
   DRAFT
   PUBLISHED
@@ -47,6 +52,7 @@ model Event {
   startsAt       DateTime         @map("starts_at") @db.Timestamptz(6)
   saleOpensAt    DateTime         @map("sale_opens_at") @db.Timestamptz(6)
   holdTtlSeconds Int              @default(300) @map("hold_ttl_seconds")
+  feeBps         Int              @default(1000) @map("fee_bps")
   status         EventStatus      @default(DRAFT)
   createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -139,4 +145,31 @@ model WebhookEvent {
   processedAt      DateTime @default(now()) @map("processed_at") @db.Timestamptz(6)
 
   @@map("webhook_events")
+}
+
+model User {
+  id           String       @id @default(uuid()) @db.Uuid
+  email        String       @db.VarChar(255)
+  passwordHash String       @map("password_hash") @db.Text
+  role         UserRole     @default(USER)
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  sessions     Session[]
+
+  @@unique([email])
+  @@map("users")
+}
+
+model Session {
+  id        String    @id @default(uuid()) @db.Uuid
+  jti       String    @db.VarChar(64)
+  userId    String    @map("user_id") @db.Uuid
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([jti])
+  @@index([userId])
+  @@map("sessions")
 }

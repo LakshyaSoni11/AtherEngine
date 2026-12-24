@@ -38,7 +38,7 @@ export type EngineDeps = {
   identifyUser: (req: Request) => AuthUser | Promise<AuthUser>;
   verifyWebhook: (req: Request) => string | Promise<string>;
   createPaymentIntent: (reservation: CheckoutReservation) => PaymentIntentInfo | Promise<PaymentIntentInfo>;
-  feePolicy?: (ctx: FeeContext) => number;
+  feePolicy?: (ctx: FeeContext) => number | Promise<number>;
   currency?: string;
   maxHoldQuantity?: number;
 };

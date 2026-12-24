@@ -1,16 +1,24 @@
 import path from 'node:path';
 import dotenv from 'dotenv';
-import jwt from 'jsonwebtoken';
+import { PrismaClient } from '@prisma/client';
 import { Queue } from 'bullmq';
 import IORedis from 'ioredis';
 import type { Request } from 'express';
-import { AppError, uuidSchema, verifyHmacSha256, type EngineDeps, type RedisMirror } from '@aeterticket/engine';
+import {
+  AppError,
+  verifyHmacSha256,
+  type EngineDeps,
+  type RedisMirror,
+} from '@aeterticket/engine';
+import { verifyAccessToken } from './auth/tokens';
 
 dotenv.config({ path: path.resolve(__dirname, '..', '..', '.env') });
 
-for (const name of ['DATABASE_URL', 'REDIS_URL', 'JWT_SECRET', 'HMAC_SECRET'] as const) {
+for (const name of ['DATABASE_URL', 'REDIS_URL', 'JWT_SECRET', 'HMAC_SECRET', 'ADMISSION_SECRET'] as const) {
   if (!process.env[name]) throw new Error(`Missing required environment variable: ${name}`);
 }
+
+export const db = new PrismaClient();
 
 export const config = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
@@ -20,6 +28,11 @@ export const config = {
   bullmqRedisUrl: process.env.BULLMQ_REDIS_URL ?? (process.env.REDIS_URL as string),
   jwtSecret: process.env.JWT_SECRET as string,
   hmacSecret: process.env.HMAC_SECRET as string,
+  admissionSecret: process.env.ADMISSION_SECRET as string,
+  issuer: 'aeterticket',
+  audience: 'aeterticket-api',
+  accessTokenTtlSeconds: 900,
+  refreshTokenTtlSeconds: 60 * 60 * 24 * 30,
   platformFeeBps: 1000,
   currency: 'usd',
   holdQueueName: 'hold-expiry',
@@ -31,11 +44,8 @@ export function identifyUser(req: Request) {
     throw new AppError(401, 'Missing Authorization: Bearer <token> header');
   }
   try {
-    const payload = jwt.verify(header.slice(7), config.jwtSecret) as jwt.JwtPayload;
-    if (typeof payload.sub !== 'string' || !uuidSchema.safeParse(payload.sub).success) {
-      throw new Error('Bad token subject');
-    }
-    return { userId: payload.sub, role: payload.role === 'admin' ? ('admin' as const) : ('user' as const) };
+    const claims = verifyAccessToken(header.slice(7));
+    return { userId: claims.sub, role: claims.role };
   } catch {
     throw new AppError(401, 'Invalid or expired token');
   }
@@ -56,7 +66,13 @@ export const createPaymentIntent: EngineDeps['createPaymentIntent'] = (reservati
   currency: config.currency,
 });
 
-export const feePolicy: EngineDeps['feePolicy'] = () => config.platformFeeBps;
+export const feePolicy: EngineDeps['feePolicy'] = async (ctx) => {
+  const tier = await db.ticketTier.findUnique({
+    where: { id: ctx.tierId },
+    select: { event: { select: { feeBps: true } } },
+  });
+  return tier?.event.feeBps ?? config.platformFeeBps;
+};
 
 export const redis = new IORedis(config.redisUrl, {
   maxRetriesPerRequest: 1,

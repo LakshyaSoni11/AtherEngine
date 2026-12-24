@@ -174,13 +174,14 @@ export function createHttp(core: AetherCore, deps: EngineDeps) {
   webhookRouter.post(
     '/payment',
     asyncRoute(async (req, res) => {
-      const raw = req.body;
-      if (!Buffer.isBuffer(raw)) throw new AppError(400, 'Raw JSON body required');
+      if (!Buffer.isBuffer(req.body)) throw new AppError(400, 'Raw JSON body required');
       const provider = await deps.verifyWebhook(req);
 
+      const body = req.body;
+      if (!Buffer.isBuffer(body)) throw new AppError(400, 'Raw JSON body required');
       let parsed: unknown;
       try {
-        parsed = JSON.parse(raw.toString('utf8'));
+        parsed = JSON.parse(body.toString('utf8'));
       } catch {
         throw new AppError(400, 'Invalid webhook JSON');
       }

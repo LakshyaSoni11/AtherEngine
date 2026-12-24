@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import jwt from 'jsonwebtoken';
 import { PrismaClient } from '@prisma/client';
 import { config, createPaymentIntent, holdExpiryQueue, redis } from './adapters';
+import { hashPassword } from './auth/password';
 
 const db = new PrismaClient();
 const baseUrl = process.env.API_URL ?? `http://localhost:${config.port}`;
@@ -59,12 +59,22 @@ async function main(): Promise<void> {
   });
   const tier = event.tiers[0];
 
-  const userId = randomUUID();
-  const userToken = jwt.sign({ role: 'user' }, config.jwtSecret, { subject: userId, expiresIn: '1h' });
-  const adminToken = jwt.sign({ role: 'admin' }, config.jwtSecret, {
-    subject: randomUUID(),
-    expiresIn: '1h',
+  const buyer = await call('POST', '/api/v1/auth/register', {
+    body: { email: `buyer-${randomUUID()}@example.com`, password: 'strong-dev-password-123' },
   });
+  assert(buyer.status === 201, `register buyer failed: ${JSON.stringify(buyer.json)}`);
+  const userId = buyer.json.user.id as string;
+  const userToken = buyer.json.access_token as string;
+
+  const adminEmail = `admin-${randomUUID()}@example.com`;
+  await db.user.create({
+    data: { email: adminEmail, passwordHash: await hashPassword('strong-dev-password-123'), role: 'ADMIN' },
+  });
+  const adminLogin = await call('POST', '/api/v1/auth/login', {
+    body: { email: adminEmail, password: 'strong-dev-password-123' },
+  });
+  assert(adminLogin.status === 200, `admin login failed: ${JSON.stringify(adminLogin.json)}`);
+  const adminToken = adminLogin.json.access_token as string;
 
   const holdKey = randomUUID();
   const holdBody = { event_id: event.id, tier_id: tier.id, quantity: 1 };

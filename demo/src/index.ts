@@ -1,12 +1,10 @@
 import express from 'express';
 import cors from 'cors';
-import jwt from 'jsonwebtoken';
-import { z } from 'zod';
-import { PrismaClient } from '@prisma/client';
-import { AppError, createAetherEngine } from '@aeterticket/engine';
+import { createAetherEngine } from '@aeterticket/engine';
 import {
   config,
   createPaymentIntent,
+  db,
   enqueueHoldExpiry,
   feePolicy,
   holdExpiryQueue,
@@ -15,8 +13,9 @@ import {
   redisMirror,
   verifyWebhook,
 } from './adapters';
+import authRoutes from './auth/auth.routes';
 
-export const db = new PrismaClient();
+export { db };
 
 export const engine = createAetherEngine({
   db,
@@ -38,26 +37,10 @@ export function createApp(): express.Express {
     res.status(200).json({ status: 'ok', service: 'aeterticket-demo' });
   });
 
-  const tokenRequestSchema = z.object({
-    user_id: z.string().uuid(),
-    role: z.enum(['user', 'admin']).default('user'),
-  });
   app.use('/api/v1/webhooks', engine.webhookRouter);
   app.use(express.json({ limit: '1mb' }));
 
-  app.post('/api/v1/auth/token', (req, res, next) => {
-    try {
-      if (config.nodeEnv === 'production') {
-        throw new AppError(404, 'Dev token endpoint is disabled in production');
-      }
-      const { user_id, role } = tokenRequestSchema.parse(req.body);
-      const token = jwt.sign({ role }, config.jwtSecret, { subject: user_id, expiresIn: '1h' });
-      res.status(201).json({ token, token_type: 'Bearer', expires_in_seconds: 3600, user_id, role });
-    } catch (err) {
-      next(err);
-    }
-  });
-
+  app.use('/api/v1/auth', authRoutes);
   app.use('/api/v1', engine.router);
 
   app.use(engine.notFoundHandler);
