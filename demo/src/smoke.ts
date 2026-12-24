@@ -76,12 +76,36 @@ async function main(): Promise<void> {
   assert(adminLogin.status === 200, `admin login failed: ${JSON.stringify(adminLogin.json)}`);
   const adminToken = adminLogin.json.access_token as string;
 
+  const rejected = await call('POST', '/api/v1/holds', {
+    token: userToken,
+    key: randomUUID(),
+    body: { event_id: event.id, tier_id: tier.id, quantity: 1 },
+  });
+  assert(rejected.status === 403, `hold without admission expected 403, got ${rejected.status}`);
+
+  const queue = await call('POST', `/api/v1/queue/${event.id}/token`, {
+    token: userToken,
+    body: { user_id: userId },
+  });
+  assert(queue.status === 200, `admission expected 200, got ${queue.status}: ${JSON.stringify(queue.json)}`);
+  const admissionHeaders = { 'X-Admission-Token': queue.json.admission_token as string };
+
   const holdKey = randomUUID();
   const holdBody = { event_id: event.id, tier_id: tier.id, quantity: 1 };
-  const hold1 = await call('POST', '/api/v1/holds', { token: userToken, key: holdKey, body: holdBody });
+  const hold1 = await call('POST', '/api/v1/holds', {
+    token: userToken,
+    key: holdKey,
+    body: holdBody,
+    headers: admissionHeaders,
+  });
   assert(hold1.status === 201, `hold expected 201, got ${hold1.status}: ${JSON.stringify(hold1.json)}`);
 
-  const hold2 = await call('POST', '/api/v1/holds', { token: userToken, key: holdKey, body: holdBody });
+  const hold2 = await call('POST', '/api/v1/holds', {
+    token: userToken,
+    key: holdKey,
+    body: holdBody,
+    headers: admissionHeaders,
+  });
   assert(
     hold2.status === 201 && hold2.json.reservation_id === hold1.json.reservation_id,
     `idempotent replay must return the same reservation: ${JSON.stringify(hold2.json)}`,

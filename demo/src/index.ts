@@ -14,6 +14,8 @@ import {
   verifyWebhook,
 } from './adapters';
 import authRoutes from './auth/auth.routes';
+import gateRoutes from './gate/gate.routes';
+import { rateLimit, requireAdmission } from './gate/admission';
 
 export { db };
 
@@ -40,7 +42,14 @@ export function createApp(): express.Express {
   app.use('/api/v1/webhooks', engine.webhookRouter);
   app.use(express.json({ limit: '1mb' }));
 
-  app.use('/api/v1/auth', authRoutes);
+  app.use('/api/v1/auth', rateLimit(20, 60_000, 'auth'), authRoutes);
+  app.use('/api/v1/queue', gateRoutes);
+  app.post(
+    '/api/v1/holds',
+    rateLimit(20, 60_000, 'holds'),
+    requireAdmission,
+    (_req, _res, next) => next(),
+  );
   app.use('/api/v1', engine.router);
 
   app.use(engine.notFoundHandler);
