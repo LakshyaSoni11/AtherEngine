@@ -2,6 +2,8 @@
 
 This is a **learn-by-building** guide. It lists every file you need, the full code for each, the logic behind it, and the exact command to verify each step. Start from the current repo (engine + demo, phase 5) and work through the phases in order. By the end you will have turned the embeddable engine into a production-complete ticketing platform without ever editing the engine's invariant core.
 
+> **Already built:** Phases A–F are implemented in this repository (commits `f65d2c9`–`9f753f0`). For the ordered master plan from an empty folder to the finished product, see [PROJECT_BLUEPRINT.md](PROJECT_BLUEPRINT.md); for the exact implemented `file:line` map, see [IMPLEMENTATION_GUIDE.md](IMPLEMENTATION_GUIDE.md). Only Phase G (frontend) remains guide-only.
+
 > **Reading order:** Part 0 → Part 1 → Phase A → B → C → D → E → F → G → Checklist.
 > **Rule of thumb:** code in `engine/` is never modified to fit one company. Every production feature below is either an adapter in `demo/`, a schema migration, or a host process.
 
@@ -88,7 +90,7 @@ Everything else — auth mechanism, PSP, queue technology, fee values, rate limi
 - The engine only needs `identifyUser(req)` to return `{ userId: UUID, role: 'user' | 'admin' }`. So all user storage and token issuance stay in the host.
 - Store passwords with Node's built-in `crypto.scrypt` (memory-hard, no native dependency) plus a per-user random salt, and compare with `timingSafeEqual`.
 - Use short-lived **access tokens** (15 min) in `Authorization: Bearer`, and long-lived **refresh tokens** stored as rows in `sessions` so logout can revoke them. Refresh tokens are also tied to a `jti` (JWT ID) for replay detection.
-- The engine's dev token route is removed; `npm run smoke` will be updated to use real register/login in Phase E (or you can mint tokens via the helper script for now).
+- The engine's dev token route is removed; `npm run smoke` uses real buyer registration and admin login in this phase.
 
 ### A.1 Database migration: users + sessions
 

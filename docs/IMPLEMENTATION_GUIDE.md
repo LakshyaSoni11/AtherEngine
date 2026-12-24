@@ -169,13 +169,13 @@ Even a bug in application code cannot drive capacity negative or above total.
 **Where:** `engine/src/core.ts:162`, `engine/src/core.ts:192`, `engine/src/core.ts:203`.
 
 - `redisDecremented` records whether the Lua path actually decremented Redis.
-- If `persistHold` throws (DB error, sold out in DB), `redis.incrby(...)` restores the Redis count (`core.ts:195`). If compensation itself fails, it logs and lets the DB remain source of truth — Phase D's reconciler repairs the mirror.
+- If `persistHold` throws (DB error, sold out in DB), `redis.incrby(...)` restores the Redis count (`core.ts:195`). If compensation itself fails, it logs and lets the DB remain source of truth — the maintenance reconciler (`demo/src/jobs/maintenance.ts`) repairs the mirror.
 - If the Redis path was skipped (`redisDecremented === false`, e.g. Redis down or `-1` seeding failed), after a successful DB commit the mirror is set to `persisted.remainingCapacity` (`core.ts:205`).
 - `expireHold` (`core.ts:514`) and `payment.failed` (`core.ts:379`) also sync the mirror after restoring capacity in Postgres.
 
 **Important nuance:** Redis is an *accelerator*, not the authority. Every successful Redis decrement is always followed by a DB transaction; every capacity change in the DB is echoed back to Redis. If Redis and DB ever disagree, the DB wins.
 
-**Verified by:** `npm run smoke` (creates a hold, checks `balance_minor: 0`) and `npm test` (`engine/tests/unit/engine.test.ts:67` asserts the Lua script shape). A real multi-VU oversell test is documented in `docs/BUILD_GUIDE.md` Phase E.
+**Verified by:** `npm run smoke` (creates a hold, checks `balance_minor: 0`) and `npm test` (`engine/tests/unit/engine.test.ts:67` asserts the Lua script shape). A real 200-VU oversell test is implemented in `tests/load/hold_contention.js`.
 
 ---
 
@@ -226,15 +226,10 @@ await tx.webhookEvent.create({ /* externalEventId unique */ });
 
 ### 4.3 Deterministic payment intent
 
-**Where:** `demo/src/adapters.ts:53`:
-```ts
-export const createPaymentIntent: EngineDeps['createPaymentIntent'] = (reservation) => ({
-  paymentIntentId: `pi_${reservation.id}`,
-  amountMinor: reservation.quantity * reservation.unitPriceMinor,
-  currency: config.currency,
-});
-```
-Because `startCheckout` (`core.ts:256`) and webhook intent verification (`core.ts:341`) derive the same deterministic ID from `reservation.id`, a retry of checkout produces the same intent. In production, replace with `stripe.paymentIntents.create(..., { idempotencyKey: reservation.id })` (see `docs/BUILD_GUIDE.md` Phase B).
+**Where:** `demo/src/payments/stripe.ts` (`stripeCreatePaymentIntent`) and `demo/src/adapters.ts` (`createPaymentIntent` dispatch).
+
+- **Stripe mode** (default in `NODE_ENV=production`): calls `stripe.paymentIntents.create` with `idempotencyKey: checkout-${reservation.id}` — a retry of checkout after a network timeout reuses the same PaymentIntent instead of double-charging. `startCheckout` (`core.ts:256`) and webhook intent verification (`core.ts:341`) agree on the persisted `payment_intent_id`.
+- **Mock mode** (dev/smoke/CI/load only; forbidden in production): derives `pi_${reservation.id}` deterministically so the same retry safety can be tested without Stripe credentials.
 
 ### 4.4 Delayed-job deduplication
 
@@ -310,7 +305,7 @@ Debits (1500) === credits (1500). A REFUND reverses every line's direction with 
 
 `postCapture` (`core.ts:49`) and `postRefund` (`core.ts:69`) create a `LedgerJournal` with nested `entries` **inside the same `$transaction`** as the reservation status change (`core.ts:361`, `core.ts:407`). Money and state can never diverge.
 
-**Fee snapshot caveat:** `feeBpsFor` (`core.ts:30`) calls `deps.feePolicy(ctx)` at settlement time. The demo's fee policy returns a constant 1000. `docs/BUILD_GUIDE.md` Phase B adds `events.fee_bps` so the fee is snapshotted at event creation and cannot change retroactively.
+**Fee snapshot:** `feeBpsFor` (`core.ts:30`) calls `deps.feePolicy(ctx)` at settlement time; in the demo this is an async read of `events.fee_bps` (`demo/src/adapters.ts`). The basis points are snapshotted on the event row at creation (`migration 20240202000000_event_fee_bps`, `CHECK` 0–9999), so a later fee change cannot retroactively alter historical captures or refunds.
 
 ### Audit endpoint
 **Where:** `engine/src/core.ts:417` (`auditLedger`), `engine/src/http.ts:243` (`GET /admin/ledger/audit`, admin-only).
@@ -325,22 +320,24 @@ Recomputes debits and credits across every journal, checks ≥2 entries per jour
 `engine/src/http.ts:172`–`191`, `engine/src/pure.ts:151`–`164`, `engine/src/pure.ts:179`, `demo/src/adapters.ts:44`, `engine/src/core.ts:273`–`385`.
 
 ### Raw-body ordering (critical detail)
-`demo/src/index.ts:45` mounts `engine.webhookRouter` **before** `express.json()` at line 46. `webhookRouter` uses `express.raw({ type: 'application/json', limit: '1mb' })` at `http.ts:173`, so `req.body` is the exact `Buffer` of bytes received. Signature verification must run on those exact bytes — parsing and re-serializing JSON would change whitespace/key order and invalidate the HMAC.
+`demo/src/index.ts` mounts `engine.webhookRouter` **before** `express.json()`. `webhookRouter` uses `express.raw({ type: 'application/json', limit: '1mb' })` at `http.ts:173`, so `req.body` is the exact `Buffer` of bytes received. Signature verification runs on those exact bytes — parsing and re-serializing JSON would change whitespace/key order and invalidate the signature. After `await deps.verifyWebhook(req)`, the handler re-reads `req.body` so a provider verifier may consume or normalize the buffer before JSON parsing.
 
 ```ts
 // engine/src/http.ts:177
+const provider = await deps.verifyWebhook(req);
 const raw = req.body;
 if (!Buffer.isBuffer(raw)) throw new AppError(400, 'Raw JSON body required');
-const provider = await deps.verifyWebhook(req);
 let parsed: unknown;
 try { parsed = JSON.parse(raw.toString('utf8')); } catch { /* 400 */ }
 const payload = paymentWebhookSchema.parse(parsed);
+if (provider === null) return res.status(200).json({ received: true, ignored: true });
 ```
 
-### HMAC verification
-**Where:** `engine/src/pure.ts:151` (`signHmacSha256`), `engine/src/pure.ts:155` (`verifyHmacSha256`), wired in `demo/src/adapters.ts:44`.
+### Signature verification and normalization
+**Where:** `engine/src/pure.ts:151` (`signHmacSha256`), `engine/src/pure.ts:155` (`verifyHmacSha256`), `demo/src/payments/stripe.ts` (`stripeVerifyWebhook`, `normalizeStripeEvent`), `demo/src/adapters.ts` (`verifyWebhook` dispatch).
 
-`verifyHmacSha256` validates `/^[0-9a-f]{64}$/i` before decoding, then uses Node's `crypto.timingSafeEqual` to prevent timing side-channel leaks. The demo reads `x-webhook-signature` + `x-webhook-provider` and returns the provider string; `docs/BUILD_GUIDE.md` Phase B replaces this with `stripe.webhooks.constructEvent` + normalization to `paymentWebhookSchema` (and proposes re-reading `req.body` after verification for Stripe's own parser).
+- **Mock mode** (dev/smoke/CI/load): `verifyHmacSha256` validates `/^[0-9a-f]{64}$/i` before decoding, then uses Node's `crypto.timingSafeEqual` to prevent timing side-channel leaks; reads `x-webhook-signature` + `x-webhook-provider` and returns the provider string.
+- **Stripe mode** (default in production): `stripe.webhooks.constructEvent(raw, sig, STRIPE_WEBHOOK_SECRET)` verifies Stripe's `Stripe-Signature` header; `normalizeStripeEvent` maps `payment_intent.succeeded` / `payment_intent.payment_failed` into `paymentWebhookSchema` using the reservation ID from `metadata`, or returns `null` for unrelated events, which `http.ts` acknowledges with `200 { received: true, ignored: true }`.
 
 ### Payload validation
 `paymentWebhookSchema` (`pure.ts:179`) requires `external_event_id`, `type: 'payment.succeeded' | 'payment.failed'`, `reservation_id` (UUID), `amount_minor` (positive int), optional `payment_intent_id`.
@@ -415,15 +412,18 @@ If headers were already sent, it delegates to `next(err)` instead of writing a s
 
 | Concern | Location | Implementation |
 |---|---|---|
-| Auth is a host seam | `engine/src/types.ts:38`, `demo/src/adapters.ts:28` | `identifyUser` verifies `Authorization: Bearer <jwt>`, checks `sub` is UUID, derives `role` |
+| Auth is a host seam | `engine/src/types.ts:39`, `demo/src/adapters.ts` | `identifyUser` verifies `Authorization: Bearer <access jwt>` (issuer/audience/expiry), checks `sub` is UUID, derives `role` |
+| Accounts & sessions | `demo/src/auth/*` | `scrypt` + `timingSafeEqual` passwords; short-lived access JWT; single-use rotating refresh JWT backed by `sessions` (revoked on logout/rotation) |
 | Route auth | `engine/src/http.ts:92` | `requireAuth` populates `req.user` before idempotency and handlers |
 | Admin authorization | `engine/src/http.ts:97`, `engine/src/http.ts:243` | `requireAdmin` → 403 unless `role === 'admin'` on `/admin/ledger/audit` |
 | Ownership checks | `engine/src/core.ts:239`, `engine/src/core.ts:391` | Checkout requires `reservation.userId === userId`; refund requires admin or owner |
 | Hold token binding | `engine/src/core.ts:231` | `reservationId !== holdToken` → 400 |
-| Webhook authenticity | `demo/src/adapters.ts:44`, `engine/src/pure.ts:155` | HMAC-SHA256 over raw bytes with `timingSafeEqual` |
-| Secrets | `demo/src/adapters.ts:11` | Fails fast at startup if `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `HMAC_SECRET` are missing; `.env` is gitignored |
+| Admission binding | `demo/src/gate/admission.ts` | HMAC admission token bound to `(sub = userId, eventId, exp)`; `requireAdmission` rejects mismatched user/event, expired or tampered tokens; `POST /api/v1/queue/:eventId/token` requires Bearer auth |
+| Rate limiting | `demo/src/gate/admission.ts`, `demo/src/index.ts` | Redis token bucket + fixed-window limits on auth, queue and holds (`RATE_LIMIT_*_PER_MIN`; `0` disables for load tests) |
+| Webhook authenticity | `demo/src/adapters.ts`, `demo/src/payments/stripe.ts`, `engine/src/pure.ts:155` | Stripe `constructEvent` in production; HMAC-SHA256 over raw bytes with `timingSafeEqual` in mock mode |
+| Secrets | `demo/src/adapters.ts` | Fails fast at startup if `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `HMAC_SECRET`, `ADMISSION_SECRET` are missing; requires Stripe keys in stripe mode; forbids mock in production; `.env`/`.env.*` gitignored |
 
-**Explicitly NOT for production:** `POST /api/v1/auth/token` (`demo/src/index.ts:48`) mints arbitrary user/admin JWTs with no password. It is guarded by `config.nodeEnv === 'production'` returning 404, and must be removed and replaced with real auth (Phase A of `docs/BUILD_GUIDE.md`) before serving real users.
+The dev token route was removed. Real accounts and sessions live in `demo/src/auth`.
 
 ---
 
@@ -431,29 +431,25 @@ If headers were already sent, it delegates to `next(err)` instead of writing a s
 
 | Check | Command | Location / what it proves |
 |---|---|---|
-| Unit tests | `npm test` | `engine/tests/unit/engine.test.ts`: 6 tests — state transitions, fee split, refund reversal, unbalanced detection, HMAC tampering, Lua script shape |
-| Typecheck + build | `npm run typecheck` | `tsc -p tsconfig.json --noEmit` across both workspaces (engine built first so `demo` sees declarations) |
-| End-to-end smoke | `npm run smoke` | `demo/src/smoke.ts`: creates event/tier, holds, checks out, sends signed webhook, checks `auditLedger().balance_minor === 0`, verifies short-TTL hold expiry and capacity restoration |
+| Unit tests | `npm test` | 6 engine tests (`engine/tests/unit/engine.test.ts`) + 3 demo tests (`demo/tests/payments.test.ts`, `demo/tests/admission.test.ts`) |
+| Typecheck + build | `npm run typecheck && npm run build` | `tsc --noEmit` across both workspaces; compiled `engine` + `demo` |
+| End-to-end smoke | `npm run smoke` | `demo/src/smoke.ts`: real buyer register + admin login, admission gate, holds, idempotent replay, checkout, signed webhook, `balance_minor: 0`, short-TTL hold expiry and capacity restoration |
+| Contention / oversell | `k6 run tests/load/hold_contention.js` | 200 VUs issuing holds with unique idempotency keys; asserts no 5xx and `remaining_capacity >= 0`; seed via `npx tsx demo/src/load/resetEvent.ts <capacity>` |
+| Production image + stack | `docker build -t aeterticket:local .`, `docker compose -f docker-compose.prod.yml config` | `Dockerfile` (node:22-slim + openssl), `docker-compose.prod.yml`, CI workflow `.github/workflows/ci.yml` |
 
-**Known limitation of the current checks:** `engine.test.ts:67` inspects the Lua source string, not a live Redis execution, and `smoke.ts` is single-threaded. Real atomicity under contention is proven by the k6 script in `docs/BUILD_GUIDE.md` Phase E (`tests/load/hold_contention.js`).
+**Test ceiling:** `engine.test.ts` asserts the Lua source shape rather than executing Lua live; real atomicity under contention is covered by `tests/load/hold_contention.js`.
 
 ---
 
-## 12. Deliberate gaps (what is NOT implemented yet)
+## 12. Final state and remaining operational choices
 
-These are intentional simplifications of the demo host, not oversights in the engine core. Each has a full implementation guide in `docs/BUILD_GUIDE.md`:
+All engine invariants and the Phase A–F host implementation are complete (`docs/PROJECT_BLUEPRINT.md` lists every step and commit). Remaining items are operational / external to this repo:
 
-| Gap | Current state | Guide phase |
-|---|---|---|
-| User accounts / passwords / sessions | Dev token route (`demo/src/index.ts:48`) | A |
-| Real PSP + webhook signature | Stub `pi_<id>`, HMAC (`demo/src/adapters.ts:44`, `:53`) | B |
-| Fee snapshot at event creation | Constant 1000 bps (`demo/src/adapters.ts:59`) | B |
-| Waiting room / rate limiting | None | C |
-| Redis↔DB reconciler + expired-hold sweeper | None (relies on BullMQ only) | D |
-| `/health/ready`, `/metrics`, alerts | Only `/health` (`demo/src/index.ts:37`) | D |
-| k6 oversell/load test | Documented, not yet added | E |
-| Production Docker/CI/backups | Dev `docker-compose.yml` only | F |
-| Frontend integration | Guide only | G |
-| Refund capacity restoration | Refund posts ledger reversal but does **not** increment `available_capacity` — business decision (reselling refunded seats) | Final checklist |
+| Item | State |
+|---|---|
+| Real Stripe keys + webhook endpoint | Configure `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` in `.env.production`; subscribe to `payment_intent.succeeded` / `payment_intent.payment_failed` |
+| Frontend integration | Guide only (`docs/BUILD_GUIDE.md` Phase G — no UI app in this repo) |
+| Refund capacity restoration | Refund posts ledger reversal but does **not** increment `available_capacity` — business decision (reselling refunded seats) |
+| Backups, alerts, monitoring | `/health/ready` and `/metrics` are implemented; schedule `pg_dump` backups and wire alerting in your deployment environment |
 
-**Rule of thumb:** `engine/src` holds the invariants and is close to launch-quality; `demo/src` is the reference host that must be completed via Phases A–G before real deployment.
+**Rule of thumb:** `engine/src` owns the invariants; `demo/src` is a complete reference host. Adapt a new company by supplying a new host implementing `EngineDeps`.

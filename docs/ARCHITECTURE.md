@@ -64,7 +64,7 @@ flowchart LR
 | `engine/src/http.ts` | Express routing, request validation, idempotency persistence, error translation | Business rules |
 | `engine/src/index.ts` | Composes core + HTTP into `createAetherEngine` | — |
 | `demo/src/adapters.ts` | Company-specific infrastructure & identity adapters | Core rules |
-| `demo/src/index.ts` | Host Express app, dev token route, shutdown | Core rules |
+| `demo/src/index.ts` | Host Express app, auth/gate/engine mounting, health/metrics, shutdown | Core rules |
 | `demo/src/worker.ts` | Delayed-job consumer invoking `engine.expireHold` | Expiry decision logic |
 
 ---
@@ -352,7 +352,7 @@ Every illegal transition raises `AppError(409)` via `assertTransition`.
 
 ## 7. Double-entry ledger math
 
-All amounts are integer minor units (cents, paise). `feeBps` defaults to `1000` (10%) and is computed as `floor(totalMinor * feeBps / 10_000)`, leaving a positive organizer amount.
+All amounts are integer minor units (cents, paise). `feeBps` is passed by the host's `feePolicy` (default `1000` in `pure.ts`); the demo snapshots it in `events.fee_bps` at event creation and reads it from Postgres at settlement. Fee is computed as `floor(totalMinor * feeBps / 10_000)`, leaving a positive organizer amount.
 
 **Capture** for `totalMinor = 1500`, `feeBps = 1000`:
 
@@ -389,9 +389,9 @@ All amounts are integer minor units (cents, paise). `feeBps` defaults to `1000` 
 ## 9. Adapting the engine to another company
 
 1. **Database** — apply `prisma/migrations` (or merge the tables/enums into your existing Prisma schema) and pass your `PrismaClient` as `db`.
-2. **Identity** — implement `identifyUser(req)` against your JWT/OAuth/session system. Return `role: 'admin'` for users allowed to call `/admin/ledger/audit` and refund others. Remove the demo dev token route.
-3. **Payments** — implement `createPaymentIntent` with Stripe/Razorpay/etc. and `verifyWebhook` with that provider's signature verification. Keep webhook dedup on `external_event_id`. Note: `createPaymentIntent` must be deterministic per reservation so the webhook can validate `payment_intent_id`.
-4. **Fees** — implement `feePolicy(ctx)` (e.g. per-event or per-tier basis points) instead of the constant `1000`.
+2. **Identity** — implement `identifyUser(req)` against your JWT/OAuth/session system. Return `role: 'admin'` for users allowed to call `/admin/ledger/audit` and refund others. See `demo/src/auth` for a complete password + rotating-session implementation.
+3. **Payments** — implement `createPaymentIntent` with Stripe/Razorpay/etc. and `verifyWebhook` with that provider's signature verification. Keep webhook dedup on `external_event_id`. `createPaymentIntent` must be deterministic per reservation (Stripe `idempotencyKey: checkout-${reservation.id}`) so the webhook can validate `payment_intent_id`; return `null` from `verifyWebhook` for unrelated provider events.
+4. **Fees** — implement `feePolicy(ctx)` (e.g. per-event or per-tier basis points); snapshot `fee_bps` on the event so historical captures/refunds keep the original fee.
 5. **Queue** — implement `enqueueHoldExpiry` on BullMQ, SQS, cron, or a DB polling loop; point the consumer at `engine.expireHold(reservationId)`.
 6. **Redis** — expose `eval`, `set`, `incrby` (or wrap your client as `RedisMirror` like `demo/src/adapters.ts:70`). If you drop Redis entirely, provide an adapter whose `eval` always returns `-1`: the DB allocator still guarantees correctness.
 
@@ -401,11 +401,11 @@ All amounts are integer minor units (cents, paise). `feeBps` defaults to `1000` 
 
 ## 10. Operational notes & known ceilings
 
-- **Redis mirror drift:** Postgres is always authoritative for settlement. Add a periodic reconciliation job that sets `tier:<id>:available = available_capacity` for active tiers if you run long-lived multi-instance deployments.
-- **Fee history:** `feePolicy` is evaluated at capture and refund time, not stored on the journal. If fee schedules change retroactively, add `fee_bps` to `LedgerJournal` so refunds use the original capture fee.
+- **Redis mirror drift:** Postgres is always authoritative; `demo/src/jobs/maintenance.ts` reconciles `tier:<id>:available` from `available_capacity` every 60s and sweeps expired `HELD` rows every 5s.
+- **Fee history:** `events.fee_bps` snapshots the fee at creation; `feePolicy` reads it so refunds and captures use the same basis points. The journal stores the resulting `fee_minor` amount.
 - **Refunded seats:** `refundReservation` reverses money but does not increment `available_capacity`. Add that if your business resells refunded inventory.
-- **Dev conveniences:** `POST /api/v1/auth/token` and `pi_<reservation_id>` exist only in `demo/` and are disabled in production (`demo/src/index.ts:51`).
-- **Observability:** core logs Redis fast-path fallback, compensation failures, mirror sync failures, and expiry enqueue failures with an `[engine]` prefix; the demo worker logs job completion/failure.
+- **Payment modes:** mock HMAC (`pi_<id>`) is for dev/smoke/CI/load only; `NODE_ENV=production` requires `PAYMENT_PROVIDER=stripe` with Stripe keys. The dev token route was removed.
+- **Observability:** core logs Redis fast-path fallback, compensation failures, mirror sync failures, and expiry enqueue failures with an `[engine]` prefix; demo exposes `/health/live`, `/health/ready`, `/metrics` and logs worker activity.
 
 ---
 
@@ -414,8 +414,9 @@ All amounts are integer minor units (cents, paise). `feeBps` defaults to `1000` 
 | Check | Command | What it proves |
 |---|---|---|
 | Typecheck | `npm run typecheck` | Engine builds with declarations; demo satisfies `EngineDeps` |
-| Unit checks | `npm test` | State transitions, ledger balance under custom `feeBps`, HMAC tamper rejection, Lua contract |
-| End-to-end smoke | `npm run smoke` | Hold → idempotent replay → checkout → signed webhook confirm → balanced audit → refund → balanced audit |
-| Expiry check | Create short-TTL event, place hold, wait > TTL, inspect `reservations.status` and `ticket_tiers.available_capacity` | Worker flips `HELD → EXPIRED` and restores capacity |
+| Unit checks | `npm test` | 6 engine tests (state transitions, ledger balance under custom `feeBps`, HMAC tamper rejection, Lua contract) + 3 demo tests (Stripe normalization, admission token) |
+| End-to-end smoke | `npm run smoke` | Real register/login + admission gate → hold → idempotent replay → checkout → signed webhook confirm → balanced audit → refund → balanced audit → short-TTL expiry |
+| Contention | `k6 run tests/load/hold_contention.js` | 200 VUs racing for last seats; no 5xx and `remaining_capacity >= 0` |
+| Production image | `docker build -t aeterticket:local .` | Multi-stage `node:22-slim` + openssl image serving `/health/ready` |
 
-Verified on this repo: typecheck, build, 6 unit tests, smoke (`ok: true`, `balance_minor: 0`), and short-TTL hold expiry restoring capacity.
+Verified on this repo: typecheck, build, 9 unit tests, smoke (`ok: true`, `balance_minor: 0`), short-TTL hold expiry restoring capacity, Docker `/health/ready`, and `docker compose -f docker-compose.prod.yml config`.

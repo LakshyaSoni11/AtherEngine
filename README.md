@@ -33,15 +33,22 @@ atherticketEngine/
 │   └── tests/unit/engine.test.ts
 ├── demo/                       # Reference host application (swap this for your own app)
 │   └── src/
-│       ├── adapters.ts         # THE file a company replaces: JWT, HMAC, Stripe, fee, BullMQ
-│       ├── index.ts            # Host Express app wiring + dev token route
+│       ├── adapters.ts         # THE file a company replaces: auth, Stripe/HMAC, fee, BullMQ
+│       ├── index.ts            # Host Express app wiring, auth/gate/engine, health, metrics
 │       ├── worker.ts           # BullMQ consumer calling engine.expireHold
-│       └── smoke.ts            # End-to-end assertion script
+│       ├── smoke.ts            # End-to-end assertion script
+│       ├── auth/               # scrypt passwords, access/refresh JWT, rotating sessions
+│       ├── payments/stripe.ts  # PaymentIntents + signed webhook normalization
+│       ├── gate/               # Waiting-room admission tokens + Redis rate limiting
+│       ├── jobs/               # Mirror reconciler + expired-hold sweeper
+│       └── observability/      # /health/live, /health/ready, /metrics
 ├── prisma/
 │   ├── schema.prisma           # Tables consumed by the engine
-│   └── migrations/             # SQL migration with CHECK constraints
-├── docker-compose.yml          # PostgreSQL 16 + Redis 7
-└── docs/ARCHITECTURE.md        # Full flow & architecture documentation
+│   └── migrations/             # SQL migrations with CHECK constraints
+├── tests/load/hold_contention.js  # k6 200-VU oversell/contention test
+├── Dockerfile, docker-compose.prod.yml, .github/workflows/ci.yml
+├── docker-compose.yml          # PostgreSQL 16 + Redis 7 (development)
+└── docs/                       # PROJECT_BLUEPRINT, BUILD_GUIDE, IMPLEMENTATION_GUIDE, ARCHITECTURE
 ```
 
 ---
@@ -138,6 +145,7 @@ npm run smoke         # end-to-end HTTP/DB/Redis check
 npm run db:migrate    # apply Prisma migrations
 ```
 
+Ordered master plan (aim, use case, every step from empty folder to production): **[docs/PROJECT_BLUEPRINT.md](docs/PROJECT_BLUEPRINT.md)**.
 Full flow and architecture: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 Step-by-step build guide with every file, full code and logic to make this production-complete: **[docs/BUILD_GUIDE.md](docs/BUILD_GUIDE.md)**.
 Where-and-how map of the implemented invariants (atomicity, idempotency, ledger, webhooks, expiry): **[docs/IMPLEMENTATION_GUIDE.md](docs/IMPLEMENTATION_GUIDE.md)**.
