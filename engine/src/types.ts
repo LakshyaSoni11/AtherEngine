@@ -5,6 +5,7 @@ export type AuthUser = { userId: string; role: 'user' | 'admin' };
 
 export type RedisMirror = {
   eval(script: string, numKeys: number, key: string, quantity: number): Promise<number>;
+  get(key: string): Promise<string | null>;
   set(key: string, value: string | number, mode?: 'NX'): Promise<unknown>;
   incrby(key: string, increment: number): Promise<unknown>;
 };

@@ -125,6 +125,7 @@ redis.on('error', (err) => console.error('[demo][redis]', err.message));
 export const redisMirror: RedisMirror = {
   eval: (script, numKeys, key, quantity) =>
     redis.eval(script, numKeys, key, quantity) as Promise<number>,
+  get: (key) => redis.get(key),
   set: (key, value, mode) => (mode ? redis.set(key, value, mode) : redis.set(key, value)),
   incrby: (key, increment) => redis.incrby(key, increment),
 };

@@ -16,6 +16,8 @@ import {
 import authRoutes from './auth/auth.routes';
 import gateRoutes from './gate/gate.routes';
 import { rateLimit, requireAdmission } from './gate/admission';
+import { healthRoutes } from './observability/health';
+import { inc, renderMetrics } from './observability/metrics';
 
 export { db };
 
@@ -35,9 +37,18 @@ export function createApp(): express.Express {
   app.disable('x-powered-by');
   app.use(cors());
 
+  app.use((req, res, next) => {
+    res.on('finish', () =>
+      inc('http_requests_total', { method: req.method, status: String(res.statusCode) }),
+    );
+    next();
+  });
+
   app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'ok', service: 'aeterticket-demo' });
   });
+  healthRoutes(app);
+  app.get('/metrics', (_req, res) => res.type('text/plain').send(renderMetrics()));
 
   app.use('/api/v1/webhooks', engine.webhookRouter);
   app.use(express.json({ limit: '1mb' }));
